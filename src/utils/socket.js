@@ -55,6 +55,10 @@ export function initSocket(onStatusChange) {
     emitEvent('logs:stream', data);
   });
 
+  socket.on('agent:update', (data) => {
+    emitEvent('agent:update', data);
+  });
+
   return socket;
 }
 
