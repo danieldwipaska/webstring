@@ -84,7 +84,7 @@ router.post('/test-discord', protect, async (req, res) => {
 
   const result = await sendDiscordAlert({
     title: 'Webstring Discord Alert Test',
-    description: 'Discord webhook integration is working. Alerts for Orange Pi offline, printer disconnects, and print errors will be delivered to this channel.',
+    description: 'Discord webhook integration is working. Alerts for device offline status, application health changes, and reported system events will be delivered to this channel.',
     severity: 'low',
     type: 'TEST_NOTIFICATION',
     nodeName: 'Webstring Server',

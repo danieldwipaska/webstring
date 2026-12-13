@@ -65,6 +65,8 @@ const agentNodeSchema = new mongoose.Schema(
       failedPrints: { type: Number, default: 0 },
       lastPrintAt: { type: Date, default: null },
       lastPrintError: { type: String, default: '' },
+      healthStatus: { type: String, default: 'unknown', maxlength: 32 },
+      lastError: { type: String, default: '', maxlength: 500 },
     },
     printers: {
       type: [printerStatusSchema],
