@@ -16,7 +16,7 @@ export function renderNodesPage() {
       <div class="page-header" style="display: flex; justify-content: space-between; align-items: flex-end; flex-wrap: wrap; gap: 1rem;">
         <div>
           <h1 class="page-title">Remote Nodes & Printers</h1>
-          <p class="page-subtitle">Heartbeat telemetry, CPU temperature, and USB/network printer status for Orange Pi nodes</p>
+          <p class="page-subtitle">Heartbeat telemetry and application, system, and peripheral health for monitored devices</p>
         </div>
 
         <div style="display: flex; gap: 0.75rem; flex-wrap: wrap;">
@@ -211,7 +211,7 @@ function renderNodesList() {
       summaryEl.textContent = 'CRITICAL - One or More Nodes Offline';
       summaryEl.style.color = 'var(--color-danger)';
     } else if (cachedNodes.some((n) => n.status === 'degraded')) {
-      summaryEl.textContent = 'WARNING - Printer Disconnected or High Temp';
+      summaryEl.textContent = 'WARNING - Device or Application Health Issue';
       summaryEl.style.color = 'var(--color-warning)';
     } else {
       summaryEl.textContent = 'ALL REMOTE NODES HEALTHY';
@@ -226,7 +226,7 @@ function renderNodesList() {
       <div class="card" style="padding: 2rem;">
         <h3 style="margin-bottom: 0.5rem;">No Remote Nodes Connected Yet</h3>
         <p style="color: var(--text-muted); font-size: 0.9rem; line-height: 1.6;">
-          Configure <code>WEBSTRING_URL</code> and <code>WEBSTRING_AGENT_KEY</code> in your Orange Pi's <code>bahari_receipt_printing/.env</code> file, then start or restart the print service. Nodes will appear here automatically upon first heartbeat.
+          Configure <code>WEBSTRING_URL</code> and <code>WEBSTRING_AGENT_KEY</code> in a monitored application's environment, then start or restart it. Devices appear automatically after the first heartbeat.
         </p>
       </div>
     `;
@@ -275,16 +275,16 @@ function renderNodesList() {
             </div>
 
             <div style="background: var(--bg-panel); padding: 0.85rem; border-radius: var(--radius-md); border: 1px solid var(--border-color);">
-              <div style="font-size: 0.78rem; color: var(--text-muted);">Print App (${escapeHtml(app.name || 'printer')})</div>
-              <div class="mono" style="font-size: 1.15rem; font-weight: 700; margin-top: 0.2rem;">${escapeHtml(app.totalPrints ?? 0)} ok · ${escapeHtml(app.failedPrints ?? 0)} err</div>
+              <div style="font-size: 0.78rem; color: var(--text-muted);">Application (${escapeHtml(app.name || 'agent')})</div>
+              <div class="mono" style="font-size: 1.15rem; font-weight: 700; margin-top: 0.2rem;">${escapeHtml((app.healthStatus || 'unknown').toUpperCase())}</div>
               <div class="mono" style="font-size: 0.75rem; color: var(--text-dim); margin-top: 0.2rem;">App Up: ${escapeHtml(formatUptime(app.uptimeSeconds))}</div>
             </div>
           </div>
 
           ${
-            app.lastPrintError
+            (app.lastError || app.lastPrintError)
               ? `<div class="mono" style="margin-bottom: 1rem; padding: 0.6rem 0.8rem; border-radius: var(--radius-sm); background-color: #450a0a; border: 1px solid #991b1b; color: #fca5a5; font-size: 0.8rem;">
-                  Last Print Error: ${escapeHtml(app.lastPrintError)}
+                  Application Error: ${escapeHtml(app.lastError || app.lastPrintError)}
                 </div>`
               : ''
           }

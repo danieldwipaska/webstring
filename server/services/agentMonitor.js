@@ -130,20 +130,23 @@ function normalizeSystem(sysRaw = {}) {
 }
 
 function normalizeApp(appRaw = {}) {
+  const healthStatus = String(appRaw.healthStatus || 'unknown').trim().toLowerCase().slice(0, 32);
   return {
-    name: String(appRaw.name || 'bahari_receipt_printing').slice(0, 64),
+    name: String(appRaw.name || 'Remote Agent').slice(0, 64),
     version: String(appRaw.version || '').slice(0, 32),
     uptimeSeconds: toFiniteNumber(appRaw.uptimeSeconds, 0),
     totalPrints: toFiniteNumber(appRaw.totalPrints, 0),
     failedPrints: toFiniteNumber(appRaw.failedPrints, 0),
     lastPrintAt: appRaw.lastPrintAt ? new Date(appRaw.lastPrintAt) : null,
     lastPrintError: String(appRaw.lastPrintError || '').slice(0, 300),
+    healthStatus,
+    lastError: String(appRaw.lastError || '').slice(0, 500),
   };
 }
 
 /**
  * Processes an incoming heartbeat from a remote device (e.g., Orange Pi)
- * and triggers alerts on recovery, printer disconnects, or overheating.
+ * and triggers alerts on recovery, application state changes, printer disconnects, or overheating.
  */
 export async function processAgentHeartbeat(payload, clientIp, io) {
   await hydrateAgentCache();
@@ -169,7 +172,43 @@ export async function processAgentHeartbeat(payload, clientIp, io) {
   const tempThreshold = parseInt(process.env.AGENT_TEMP_THRESHOLD || '75', 10);
   const hasDisconnectedPrinter = printers.some((p) => !p.connected);
   const isOverheating = system.cpuTempC !== null && system.cpuTempC >= tempThreshold;
-  const nextStatus = hasDisconnectedPrinter || isOverheating ? 'degraded' : 'online';
+  let nextStatus = hasDisconnectedPrinter || isOverheating ? 'degraded' : 'online';
+
+  // Application health is independent of the host heartbeat: a reachable host
+  // may still have a disconnected WhatsApp client or another failed service.
+  const previousAppStatus = previous?.app?.healthStatus || 'unknown';
+  const downAppStates = ['disconnected', 'error', 'stopped', 'expired', 'logged_out', 'qr_ready'];
+  const healthyAppStates = ['connected', 'online', 'healthy', 'ready'];
+  const isAppDown = downAppStates.includes(app.healthStatus);
+  if (isAppDown) nextStatus = 'degraded';
+  const wasAppDown = downAppStates.includes(previousAppStatus);
+  const isAppHealthy = healthyAppStates.includes(app.healthStatus);
+  const wasAppHealthy = healthyAppStates.includes(previousAppStatus);
+  if (previous && ((wasAppDown && isAppHealthy) || (wasAppHealthy && isAppDown))) {
+    const recovered = wasAppDown && isAppHealthy;
+    const label = app.name || name;
+    await persistAndBroadcastAlert(
+      {
+        type: recovered ? 'APPLICATION_RECOVERED' : 'APPLICATION_HEALTH_CHANGED',
+        severity: recovered ? 'low' : (isAppDown ? 'critical' : 'medium'),
+        title: recovered ? `Application Recovered: ${label}` : `Application ${app.healthStatus}: ${label}`,
+        description: recovered
+          ? `${label} on device "${name}" (${nodeId}) recovered and is reporting ${app.healthStatus}.`
+          : `${label} on device "${name}" (${nodeId}) changed to ${app.healthStatus}.${app.lastError ? ` Details: ${app.lastError}` : ''}`,
+        sourceIp: clientIp || 'Remote Agent',
+        metadata: { nodeId, appName: app.name, healthStatus: app.healthStatus, lastError: app.lastError },
+        status: recovered ? 'resolved' : (isAppDown ? 'active' : 'resolved'),
+        timestamp: now,
+      },
+      [
+        { name: 'Application', value: app.name, inline: true },
+        { name: 'Status', value: app.healthStatus, inline: true },
+        { name: 'Error', value: app.lastError || '-', inline: false },
+      ],
+      io,
+      name
+    );
+  }
 
   // 1. Recovery alert if node was previously offline
   if (previous && (previous.status === 'offline' || previous.offlineNotified)) {
@@ -248,7 +287,7 @@ export async function processAgentHeartbeat(payload, clientIp, io) {
         type: 'NODE_HIGH_TEMP',
         severity: 'high',
         title: `High CPU Temperature on ${name}: ${system.cpuTempC}°C`,
-        description: `Orange Pi CPU temperature reached ${system.cpuTempC}°C (threshold: ${tempThreshold}°C). Check cooling/heatsink to avoid thermal shutdown.`,
+        description: `Device CPU temperature reached ${system.cpuTempC}°C (threshold: ${tempThreshold}°C). Check cooling to avoid thermal shutdown.`,
         sourceIp: clientIp || 'Remote Agent',
         metadata: { nodeId, cpuTempC: system.cpuTempC, cpuLoad: system.cpuLoad },
         status: 'active',
@@ -386,7 +425,7 @@ export async function checkOfflineAgents(io) {
           type: 'NODE_OFFLINE',
           severity: 'critical',
           title: `Device Offline: ${node.name}`,
-          description: `No heartbeat received from "${node.name}" (${nodeId}) for ${secondsSilent}s. Orange Pi may be powered off, frozen, or disconnected from the network.`,
+          description: `No heartbeat received from "${node.name}" (${nodeId}) for ${secondsSilent}s. The device may be powered off, frozen, or disconnected from the network.`,
           sourceIp: node.lastHeartbeatIp || 'Remote Agent',
           metadata: { nodeId, lastSeen: node.lastSeen, lastSystem: node.system },
           status: 'active',
