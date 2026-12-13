@@ -15,7 +15,7 @@ export function renderNodesPage() {
     <div class="container">
       <div class="page-header" style="display: flex; justify-content: space-between; align-items: flex-end; flex-wrap: wrap; gap: 1rem;">
         <div>
-          <h1 class="page-title">Remote Nodes & Printers</h1>
+          <h1 class="page-title">Devices & Applications</h1>
           <p class="page-subtitle">Heartbeat telemetry and application, system, and peripheral health for monitored devices</p>
         </div>
 
@@ -32,9 +32,9 @@ export function renderNodesPage() {
       <div class="card" style="margin-bottom: 1.5rem;">
         <div style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 1rem;">
           <div>
-            <div style="font-size: 0.8rem; color: var(--text-muted); text-transform: uppercase; font-family: var(--font-mono);">Remote Fleet Status</div>
+            <div style="font-size: 0.8rem; color: var(--text-muted); text-transform: uppercase; font-family: var(--font-mono);">Device Fleet Status</div>
             <div style="font-size: 1.35rem; font-weight: 700; margin-top: 0.25rem;" id="nodes-fleet-summary">
-              Loading remote nodes...
+              Loading monitored devices...
             </div>
           </div>
           <div style="display: flex; gap: 1.25rem; align-items: center; flex-wrap: wrap;">
@@ -47,7 +47,7 @@ export function renderNodesPage() {
       <!-- Nodes Container -->
       <div id="remote-nodes-list">
         <div class="card" style="text-align: center; color: var(--text-dim); padding: 2rem;">
-          Loading remote nodes...
+          Loading monitored devices...
         </div>
       </div>
     </div>
@@ -158,7 +158,7 @@ async function loadNodes() {
   } catch (err) {
     const container = document.getElementById('remote-nodes-list');
     if (container) {
-      container.innerHTML = `<div class="card" style="color: var(--color-danger);">Failed to fetch remote nodes: ${escapeHtml(err.message)}</div>`;
+      container.innerHTML = `<div class="card" style="color: var(--color-danger);">Failed to fetch monitored devices: ${escapeHtml(err.message)}</div>`;
     }
   }
 }
@@ -214,7 +214,7 @@ function renderNodesList() {
       summaryEl.textContent = 'WARNING - Device or Application Health Issue';
       summaryEl.style.color = 'var(--color-warning)';
     } else {
-      summaryEl.textContent = 'ALL REMOTE NODES HEALTHY';
+      summaryEl.textContent = 'ALL MONITORED DEVICES HEALTHY';
       summaryEl.style.color = 'var(--color-success)';
     }
   }
@@ -224,7 +224,7 @@ function renderNodesList() {
   if (cachedNodes.length === 0) {
     container.innerHTML = `
       <div class="card" style="padding: 2rem;">
-        <h3 style="margin-bottom: 0.5rem;">No Remote Nodes Connected Yet</h3>
+        <h3 style="margin-bottom: 0.5rem;">No Devices Connected Yet</h3>
         <p style="color: var(--text-muted); font-size: 0.9rem; line-height: 1.6;">
           Configure <code>WEBSTRING_URL</code> and <code>WEBSTRING_AGENT_KEY</code> in a monitored application's environment, then start or restart it. Devices appear automatically after the first heartbeat.
         </p>
@@ -289,7 +289,7 @@ function renderNodesList() {
               : ''
           }
 
-          <!-- Configured Printers Table -->
+          ${printers.length > 0 ? `
           <div class="table-responsive">
             <table class="data-table">
               <thead>
@@ -302,10 +302,8 @@ function renderNodesList() {
               </thead>
               <tbody>
                 ${
-                  printers.length === 0
-                    ? `<tr><td colspan="4" style="text-align: center; color: var(--text-dim);">No printers configured in .env on this node</td></tr>`
-                    : printers
-                        .map(
+                  printers
+                    .map(
                           (p) => `
                         <tr>
                           <td class="mono" style="font-weight: 600;">${escapeHtml(p.label || p.slot)}</td>
@@ -326,6 +324,7 @@ function renderNodesList() {
               </tbody>
             </table>
           </div>
+          ` : ''}
         </div>
       `;
     })

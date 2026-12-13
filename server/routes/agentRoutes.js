@@ -32,7 +32,7 @@ function requireAgentKey(req, res, next) {
   return next();
 }
 
-// POST /api/agents/heartbeat - Remote agent telemetry & printer health ingestion
+// POST /api/agents/heartbeat - Remote device and application telemetry ingestion
 router.post('/heartbeat', requireAgentKey, async (req, res) => {
   try {
     const io = req.app.get('io');
@@ -58,7 +58,7 @@ router.post('/event', requireAgentKey, async (req, res) => {
   }
 });
 
-// GET /api/agents - List all monitored remote nodes (Protected)
+// GET /api/agents - List all monitored devices (Protected)
 router.get('/', protect, async (req, res) => {
   try {
     const nodes = await listAgentNodes();
@@ -69,7 +69,7 @@ router.get('/', protect, async (req, res) => {
     });
   } catch (err) {
     console.error('[Agents Fetch Error]', err.message);
-    return res.status(500).json({ success: false, message: 'Failed to load remote nodes.' });
+    return res.status(500).json({ success: false, message: 'Failed to load monitored devices.' });
   }
 });
 

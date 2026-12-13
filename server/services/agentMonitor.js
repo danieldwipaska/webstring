@@ -145,8 +145,8 @@ function normalizeApp(appRaw = {}) {
 }
 
 /**
- * Processes an incoming heartbeat from a remote device (e.g., Orange Pi)
- * and triggers alerts on recovery, application state changes, printer disconnects, or overheating.
+ * Processes an incoming heartbeat from a remote device and triggers alerts
+ * on device/application recovery, application state changes, peripherals, or overheating.
  */
 export async function processAgentHeartbeat(payload, clientIp, io) {
   await hydrateAgentCache();
@@ -225,7 +225,7 @@ export async function processAgentHeartbeat(payload, clientIp, io) {
       },
       [
         { name: 'Node ID', value: nodeId, inline: true },
-        { name: 'Printers', value: printers.map((p) => `${p.label}: ${p.connected ? 'OK' : 'DOWN'}`).join('\n') || 'None', inline: false },
+        ...(printers.length ? [{ name: 'Peripherals', value: printers.map((p) => `${p.label}: ${p.connected ? 'OK' : 'DOWN'}`).join('\n'), inline: false }] : []),
       ],
       io,
       name
@@ -280,7 +280,7 @@ export async function processAgentHeartbeat(payload, clientIp, io) {
     }
   }
 
-  // 3. CPU overheating check (common cause of Orange Pi shutdowns)
+  // 3. Generic host CPU temperature threshold check
   if (isOverheating && !isCooldownActive(`NODE_HIGH_TEMP:${nodeId}`)) {
     await persistAndBroadcastAlert(
       {
