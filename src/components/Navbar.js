@@ -28,6 +28,10 @@ export function renderNavbar(activeRoute, navigate) {
             <a class="nav-link ${activeRoute === 'landing' ? 'active' : ''}" data-route="landing">Overview</a>
           </li>
 
+          <li>
+            <a class="nav-link ${activeRoute === 'nodes' ? 'active' : ''}" data-route="nodes">Remote Nodes</a>
+          </li>
+
           <!-- Performance Dropdown -->
           <li class="nav-dropdown">
             <a class="nav-link ${isPerformanceActive ? 'active' : ''}">

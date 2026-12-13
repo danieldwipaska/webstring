@@ -13,6 +13,7 @@ import { validateSecurityConfig, isOriginAllowed, parseCookies } from './config/
 import { collectMetrics, getLatestMetrics } from './services/systemMonitor.js';
 import { checkAnomalies } from './services/anomalyDetector.js';
 import { autoDetectAndStartLogTailer, pushInternalLog } from './services/logWatcher.js';
+import { checkOfflineAgents, hydrateAgentCache } from './services/agentMonitor.js';
 
 import { applySecurityHeaders } from './middleware/securityHeaders.js';
 import { apiLimiter, loginLimiter } from './middleware/rateLimiter.js';
@@ -22,6 +23,7 @@ import authRoutes from './routes/authRoutes.js';
 import metricRoutes from './routes/metricRoutes.js';
 import securityRoutes from './routes/securityRoutes.js';
 import systemRoutes from './routes/systemRoutes.js';
+import agentRoutes from './routes/agentRoutes.js';
 
 dotenv.config();
 
@@ -150,6 +152,7 @@ app.use('/api/auth', authRoutes);
 app.use('/api/metrics', metricRoutes);
 app.use('/api/security', securityRoutes);
 app.use('/api/system', systemRoutes);
+app.use('/api/agents', agentRoutes);
 
 // Production Static File Serving
 const distPath = path.join(__dirname, '../dist');
@@ -177,6 +180,7 @@ io.on('connection', (socket) => {
 // Start Server & Background Sampling Engine
 async function startApp() {
   await connectDB();
+  await hydrateAgentCache();
 
   // Opt-in system web server access log tailer (disabled by default to isolate co-hosted apps)
   autoDetectAndStartLogTailer(process.env.LOG_FILE_PATH, io);
@@ -189,6 +193,11 @@ async function startApp() {
     io.emit('metrics:update', metrics);
     await checkAnomalies(metrics, io);
   }, samplingInterval);
+
+  // Check remote agents (e.g., Orange Pi printer nodes) for missed heartbeats every 15s
+  setInterval(async () => {
+    await checkOfflineAgents(io);
+  }, 15000);
 
   server.listen(PORT, HOST, () => {
     console.log(`====================================================`);

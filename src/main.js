@@ -7,14 +7,16 @@ import { renderHistoryPage, initHistoryPage } from './pages/HistoryPage.js';
 import { renderSecurityPage, initSecurityPage } from './pages/SecurityPage.js';
 import { renderRealtimeLogsPage, initRealtimeLogsPage } from './pages/RealtimeLogsPage.js';
 import { renderSettingsPage, initSettingsPage } from './pages/SettingsPage.js';
-import { initSocket, disconnectSocket, setSocketStatusHandler } from './utils/socket.js';
+import { renderNodesPage, initNodesPage } from './pages/NodesPage.js';
+import { initSocket, disconnectSocket, setSocketStatusHandler, subscribeSocketEvent } from './utils/socket.js';
+import { notifyBrowserSecurityAlert } from './utils/notifications.js';
 import { checkAuthStatus } from './utils/api.js';
 import { escapeHtml } from './utils/html.js';
 
 let currentRoute = 'landing';
 let activePageCleanup = null;
 
-const PROTECTED_ROUTES = ['dashboard', 'history', 'security', 'logs', 'settings'];
+const PROTECTED_ROUTES = ['dashboard', 'history', 'security', 'logs', 'settings', 'nodes'];
 
 async function navigate(route) {
   // Check Authentication & Authorization Guard for protected pages
@@ -67,6 +69,9 @@ function renderPage(route, authNoticeMessage = null) {
     case 'settings':
       pageHTML = renderSettingsPage();
       break;
+    case 'nodes':
+      pageHTML = renderNodesPage();
+      break;
     default:
       pageHTML = renderLandingPage(navigate);
       break;
@@ -116,6 +121,9 @@ function renderPage(route, authNoticeMessage = null) {
     case 'settings':
       initSettingsPage(navigate);
       break;
+    case 'nodes':
+      activePageCleanup = initNodesPage();
+      break;
   }
 }
 
@@ -135,6 +143,11 @@ function updateLiveStatusIndicator(isConnected) {
 }
 
 setSocketStatusHandler(updateLiveStatusIndicator);
+
+// Forward live security alerts to browser notifications when user opted in
+subscribeSocketEvent('security:alert', (alertData) => {
+  notifyBrowserSecurityAlert(alertData);
+});
 
 // App Startup
 document.addEventListener('DOMContentLoaded', async () => {

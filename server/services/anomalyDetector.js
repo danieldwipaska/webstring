@@ -1,5 +1,6 @@
 import { SecurityAlert } from '../models/SecurityAlert.js';
 import { getDBStatus } from '../config/db.js';
+import { sendDiscordAlert } from './discordNotifier.js';
 
 // Cooldown tracker to avoid spamming duplicate alerts (e.g. 5 minutes per alert type)
 const alertCooldowns = new Map();
@@ -94,20 +95,7 @@ export async function checkAnomalies(metrics, io) {
     }
   }
 
-  // Save alerts to DB and broadcast live over WebSockets
-  for (const alertData of alertsToEmit) {
-    if (getDBStatus().isConnected) {
-      try {
-        await SecurityAlert.create(alertData);
-      } catch (err) {
-        console.warn(`[Security Alert DB Save Warning] ${err.message}`);
-      }
-    }
-    if (io) {
-      io.emit('security:alert', alertData);
-    }
-  }
-
+  await emitAndNotifyAlerts(alertsToEmit, io);
   return alertsToEmit;
 }
 
@@ -128,6 +116,10 @@ export async function reportTrafficAnomaly(ip, requestCount, path, io) {
     );
   }
 
+  await emitAndNotifyAlerts(alertsToEmit, io);
+}
+
+async function emitAndNotifyAlerts(alertsToEmit, io) {
   for (const alertData of alertsToEmit) {
     if (getDBStatus().isConnected) {
       try {
@@ -139,6 +131,14 @@ export async function reportTrafficAnomaly(ip, requestCount, path, io) {
     if (io) {
       io.emit('security:alert', alertData);
     }
+    await sendDiscordAlert({
+      title: alertData.title,
+      description: alertData.description,
+      severity: alertData.severity,
+      type: alertData.type,
+      nodeName: 'Primary Server',
+      source: alertData.sourceIp,
+    });
   }
 }
 
