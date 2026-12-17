@@ -1,6 +1,5 @@
 import crypto from 'crypto';
 import { AgentNode } from '../models/AgentNode.js';
-import { SecurityAlert } from '../models/SecurityAlert.js';
 import { getDBStatus } from '../config/db.js';
 import { sendDiscordAlert } from './discordNotifier.js';
 
@@ -59,17 +58,14 @@ export async function hydrateAgentCache() {
   }
 }
 
-async function persistAndBroadcastAlert(alertData, discordFields, io, nodeName) {
-  if (getDBStatus().isConnected) {
-    try {
-      await SecurityAlert.create(alertData);
-    } catch (err) {
-      console.warn(`[Agent Monitor] Failed to persist alert: ${err.message}`);
-    }
-  }
-
+/**
+ * Dispatches remote device/peripheral operational alerts to Discord and
+ * browser notification subscribers (`agent:alert`), without polluting host
+ * server Security & Anomaly Alerts (`SecurityAlert` / `security:alert`).
+ */
+async function notifyAgentAlert(alertData, discordFields, io, nodeName) {
   if (io) {
-    io.emit('security:alert', alertData);
+    io.emit('agent:alert', alertData);
   }
 
   await sendDiscordAlert({
@@ -187,7 +183,7 @@ export async function processAgentHeartbeat(payload, clientIp, io) {
   if (previous && ((wasAppDown && isAppHealthy) || (wasAppHealthy && isAppDown))) {
     const recovered = wasAppDown && isAppHealthy;
     const label = app.name || name;
-    await persistAndBroadcastAlert(
+    await notifyAgentAlert(
       {
         type: recovered ? 'APPLICATION_RECOVERED' : 'APPLICATION_HEALTH_CHANGED',
         severity: recovered ? 'low' : (isAppDown ? 'critical' : 'medium'),
@@ -212,7 +208,7 @@ export async function processAgentHeartbeat(payload, clientIp, io) {
 
   // 1. Recovery alert if node was previously offline
   if (previous && (previous.status === 'offline' || previous.offlineNotified)) {
-    await persistAndBroadcastAlert(
+    await notifyAgentAlert(
       {
         type: 'NODE_ONLINE',
         severity: 'low',
@@ -239,7 +235,7 @@ export async function processAgentHeartbeat(payload, clientIp, io) {
     const wasConnected = prevPrinter ? Boolean(prevPrinter.connected) : true;
 
     if (wasConnected && !printer.connected) {
-      await persistAndBroadcastAlert(
+      await notifyAgentAlert(
         {
           type: 'PRINTER_DISCONNECTED',
           severity: 'critical',
@@ -259,7 +255,7 @@ export async function processAgentHeartbeat(payload, clientIp, io) {
         name
       );
     } else if (prevPrinter && !prevPrinter.connected && printer.connected) {
-      await persistAndBroadcastAlert(
+      await notifyAgentAlert(
         {
           type: 'PRINTER_RECONNECTED',
           severity: 'low',
@@ -282,7 +278,7 @@ export async function processAgentHeartbeat(payload, clientIp, io) {
 
   // 3. Generic host CPU temperature threshold check
   if (isOverheating && !isCooldownActive(`NODE_HIGH_TEMP:${nodeId}`)) {
-    await persistAndBroadcastAlert(
+    await notifyAgentAlert(
       {
         type: 'NODE_HIGH_TEMP',
         severity: 'high',
@@ -367,7 +363,7 @@ export async function processAgentEvent(payload, clientIp, io) {
 
   const cooldownKey = `EVENT:${nodeId}:${eventType}:${details.printer || 'default'}`;
   if (!isCooldownActive(cooldownKey, PRINT_EVENT_COOLDOWN_MS)) {
-    await persistAndBroadcastAlert(
+    await notifyAgentAlert(
       {
         type: eventType === 'PRINT_FAILED' ? 'PRINT_FAILED' : 'SYSTEM_ERROR',
         severity,
@@ -420,7 +416,7 @@ export async function checkOfflineAgents(io) {
       if (io) io.emit('agent:update', updated);
 
       const secondsSilent = Math.round((now - lastSeenMs) / 1000);
-      await persistAndBroadcastAlert(
+      await notifyAgentAlert(
         {
           type: 'NODE_OFFLINE',
           severity: 'critical',

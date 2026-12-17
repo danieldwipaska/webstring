@@ -144,8 +144,12 @@ function updateLiveStatusIndicator(isConnected) {
 
 setSocketStatusHandler(updateLiveStatusIndicator);
 
-// Forward live security alerts to browser notifications when user opted in
+// Forward live security & remote agent alerts to browser notifications when user opted in
 subscribeSocketEvent('security:alert', (alertData) => {
+  notifyBrowserSecurityAlert(alertData);
+});
+
+subscribeSocketEvent('agent:alert', (alertData) => {
   notifyBrowserSecurityAlert(alertData);
 });
 

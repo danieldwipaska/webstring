@@ -1,6 +1,6 @@
 import express from 'express';
 import mongoose from 'mongoose';
-import { SecurityAlert } from '../models/SecurityAlert.js';
+import { HOST_SECURITY_ALERT_TYPES, SecurityAlert } from '../models/SecurityAlert.js';
 import { getDBStatus } from '../config/db.js';
 import { protect } from '../middleware/auth.js';
 
@@ -18,7 +18,10 @@ router.get('/alerts', protect, async (req, res) => {
   }
 
   const { status, limit } = req.query;
-  const query = {};
+  const query = {
+    type: { $in: HOST_SECURITY_ALERT_TYPES },
+    'metadata.nodeId': { $exists: false },
+  };
 
   if (status !== undefined) {
     if (typeof status !== 'string' || !ALLOWED_STATUSES.has(status)) {
@@ -66,7 +69,15 @@ router.patch('/alerts/:id/status', protect, async (req, res) => {
   }
 
   try {
-    const alert = await SecurityAlert.findByIdAndUpdate(req.params.id, { status }, { new: true });
+    const alert = await SecurityAlert.findOneAndUpdate(
+      {
+        _id: req.params.id,
+        type: { $in: HOST_SECURITY_ALERT_TYPES },
+        'metadata.nodeId': { $exists: false },
+      },
+      { status },
+      { new: true }
+    );
     if (!alert) {
       return res.status(404).json({ success: false, message: 'Security alert not found.' });
     }

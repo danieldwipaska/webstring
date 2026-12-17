@@ -1,23 +1,19 @@
 import mongoose from 'mongoose';
 
+export const HOST_SECURITY_ALERT_TYPES = [
+  'CPU_HIGH_LOAD',
+  'MEMORY_EXHAUSTION',
+  'DISK_SPACE_CRITICAL',
+  'TRAFFIC_DDoS_SPIKE',
+  'SUSPICIOUS_AUTH_ATTEMPT',
+  'SUSPICIOUS_IP_ACCESS',
+  'SYSTEM_ERROR',
+];
+
 const securityAlertSchema = new mongoose.Schema({
   type: {
     type: String,
-    enum: [
-      'CPU_HIGH_LOAD',
-      'MEMORY_EXHAUSTION',
-      'DISK_SPACE_CRITICAL',
-      'TRAFFIC_DDoS_SPIKE',
-      'SUSPICIOUS_AUTH_ATTEMPT',
-      'SUSPICIOUS_IP_ACCESS',
-      'SYSTEM_ERROR',
-      'NODE_OFFLINE',
-      'NODE_ONLINE',
-      'NODE_HIGH_TEMP',
-      'PRINTER_DISCONNECTED',
-      'PRINTER_RECONNECTED',
-      'PRINT_FAILED',
-    ],
+    enum: HOST_SECURITY_ALERT_TYPES,
     required: true,
   },
   severity: {
