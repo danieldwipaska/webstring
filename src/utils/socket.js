@@ -59,6 +59,10 @@ export function initSocket(onStatusChange) {
     emitEvent('agent:update', data);
   });
 
+  socket.on('agent:alert', (data) => {
+    emitEvent('agent:alert', data);
+  });
+
   return socket;
 }
 

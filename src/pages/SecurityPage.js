@@ -8,7 +8,7 @@ export function renderSecurityPage() {
       <div class="page-header" style="display: flex; justify-content: space-between; align-items: flex-end; flex-wrap: wrap; gap: 1rem;">
         <div>
           <h1 class="page-title">Security & Anomaly Detection</h1>
-          <p class="page-subtitle">Automated threat detection, suspicious traffic spikes, and resource degradation telemetry</p>
+          <p class="page-subtitle">Host server threat detection, brute-force &amp; DDoS traffic spikes, suspicious processes, and resource degradation telemetry</p>
         </div>
 
         <div style="display: flex; gap: 0.75rem;">
@@ -110,8 +110,11 @@ async function loadSecurityAlerts() {
         if (activeAlerts.some((a) => a.severity === 'critical')) {
           statusEl.textContent = 'CRITICAL - Severe Threats / Resource Exhaustion Detected';
           statusEl.style.color = 'var(--color-danger)';
-        } else if (activeAlerts.some((a) => a.severity === 'high')) {
+        } else if (activeAlerts.some((a) => a.severity === 'high' || a.severity === 'medium')) {
           statusEl.textContent = 'WARNING - Anomaly Detected / High Server Load';
+          statusEl.style.color = 'var(--color-warning)';
+        } else if (activeAlerts.length > 0) {
+          statusEl.textContent = 'NOTICE - Low Severity Security Event Active';
           statusEl.style.color = 'var(--color-warning)';
         } else {
           statusEl.textContent = 'NORMAL - System Operating Stably';
