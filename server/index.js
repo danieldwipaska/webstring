@@ -110,7 +110,7 @@ app.use((req, res, next) => {
   });
 });
 
-app.use(express.json({ limit: '16kb' }));
+app.use(express.json({ limit: '64kb' }));
 app.use(cookieParser());
 
 // Request logging middleware for live request stream & low overhead telemetry
@@ -144,8 +144,13 @@ app.get('/api/health', (req, res) => {
 app.use('/api/auth/login', loginLimiter);
 app.use('/api/auth/register', loginLimiter);
 
-// Global Rate Limiter for API Routes
-app.use('/api', apiLimiter);
+// Global Rate Limiter for API Routes (agent ingestion endpoints use dedicated agentLimiter)
+app.use('/api', (req, res, next) => {
+  if (req.path === '/agents/heartbeat' || req.path === '/agents/event') {
+    return next();
+  }
+  return apiLimiter(req, res, next);
+});
 
 // API Routes
 app.use('/api/auth', authRoutes);
@@ -194,7 +199,7 @@ async function startApp() {
     await checkAnomalies(metrics, io);
   }, samplingInterval);
 
-  // Check remote agents (e.g., Orange Pi printer nodes) for missed heartbeats every 15s
+  // Check remote agents (servers, workers, IoT/edge, printer nodes) for missed heartbeats every 15s
   setInterval(async () => {
     await checkOfflineAgents(io);
   }, 15000);

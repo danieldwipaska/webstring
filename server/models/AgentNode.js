@@ -1,8 +1,9 @@
 import mongoose from 'mongoose';
 
-const printerStatusSchema = new mongoose.Schema(
+const peripheralStatusSchema = new mongoose.Schema(
   {
     slot: { type: String, required: true },
+    kind: { type: String, default: 'peripheral' },
     label: { type: String, default: '' },
     path: { type: String, default: '' },
     connected: { type: Boolean, default: false },
@@ -58,7 +59,7 @@ const agentNodeSchema = new mongoose.Schema(
       arch: { type: String, default: '' },
     },
     app: {
-      name: { type: String, default: 'bahari_receipt_printing' },
+      name: { type: String, default: 'Remote Agent' },
       version: { type: String, default: '' },
       uptimeSeconds: { type: Number, default: 0 },
       totalPrints: { type: Number, default: 0 },
@@ -67,9 +68,14 @@ const agentNodeSchema = new mongoose.Schema(
       lastPrintError: { type: String, default: '' },
       healthStatus: { type: String, default: 'unknown', maxlength: 32 },
       lastError: { type: String, default: '', maxlength: 500 },
+      metrics: { type: mongoose.Schema.Types.Mixed, default: {} },
     },
     printers: {
-      type: [printerStatusSchema],
+      type: [peripheralStatusSchema],
+      default: [],
+    },
+    peripherals: {
+      type: [peripheralStatusSchema],
       default: [],
     },
   },
