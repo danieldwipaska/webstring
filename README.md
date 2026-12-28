@@ -28,7 +28,13 @@ A high-performance, lightweight, open-source real-time server monitoring and thr
    - Terminal-style live stream of incoming HTTP / Nginx access logs.
    - Includes stream pause/resume, search filter (path/IP), and status code level filtering (2xx, 4xx, 5xx) with zero UI freezing.
 
-5. **Clean Minimalist Design System**:
+5. **Remote Agent & Peripheral Monitoring (Universal Push API)**:
+   - Monitor any external service, worker, bot, IoT/SBC device (e.g. Raspberry Pi / Orange Pi printer nodes), or remote server via `POST /api/agents/heartbeat` and `POST /api/agents/event` authenticated with `X-Agent-Key`.
+   - Supports generic application health statuses, custom `app.metrics`, generic `peripherals` (serial, USB, sensors, etc.), and `printers` (ESC/POS / USB / TCP printers).
+   - Works out-of-the-box with [`webstring-agent-sdk`](https://github.com/danieldwipaska/webstring-agent-sdk) for Node.js/TypeScript or any HTTP client (Python, Go, curl, systemd).
+   - Optional Discord Webhook & browser desktop notifications for offline nodes, app state transitions, overheating, and custom events.
+
+6. **Clean Minimalist Design System**:
    - Strict UI directives: **No gradients**, **no sparkle icons**, **no marquee scrolling text**, **no section badge tags** (clean developer tool aesthetic).
 
 ---
@@ -188,6 +194,72 @@ To manually purge historical data at any time:
 1. Go to the **Analisis History** page in the web interface.
 2. Click **Hapus Data Manual**.
 3. Select your desired retention range and confirm in the popup modal.
+
+---
+
+## 🔌 Remote Agent Integration API (Universal)
+
+Any codebase (Node.js, Python, Go, Rust, bash/curl, or embedded Orange Pi / Raspberry Pi services) can report telemetry to Webstring:
+
+1. Set `AGENT_API_KEY` (and optionally `DISCORD_WEBHOOK_URL`) in Webstring's `.env`.
+2. Send periodic heartbeats to `POST /api/agents/heartbeat` with header `X-Agent-Key: <AGENT_API_KEY>`:
+
+```json
+{
+  "nodeId": "worker-eu-1",
+  "name": "Queue Worker EU-1",
+  "system": {
+    "cpuLoad": 14.2,
+    "cpuTempC": 48.5,
+    "memoryUsedMb": 512,
+    "memoryTotalMb": 2048,
+    "memoryPercentage": 25,
+    "diskPercentage": 40,
+    "uptimeSeconds": 86400,
+    "hostname": "worker-01",
+    "platform": "linux",
+    "arch": "arm64"
+  },
+  "app": {
+    "name": "my-service",
+    "version": "1.2.0",
+    "uptimeSeconds": 3600,
+    "healthStatus": "online",
+    "lastError": "",
+    "metrics": {
+      "activeJobs": 4,
+      "queuedJobs": 12
+    }
+  },
+  "peripherals": [
+    {
+      "slot": "serial-1",
+      "kind": "serial",
+      "label": "USB Modem",
+      "path": "/dev/ttyUSB0",
+      "connected": true
+    }
+  ]
+}
+```
+
+> Specialized printer nodes (e.g., Orange Pi receipt printers) can also send `printers: [...]` and print counters (`totalPrints`, `failedPrints`, `lastPrintAt`, `lastPrintError`).
+
+3. Report immediate operational events to `POST /api/agents/event`:
+
+```json
+{
+  "nodeId": "worker-eu-1",
+  "type": "JOB_FAILED",
+  "severity": "high",
+  "title": "Job Processing Failed",
+  "description": "Upstream API timed out after 5000ms",
+  "details": {
+    "queue": "outbound",
+    "jobId": "job-429"
+  }
+}
+```
 
 ---
 

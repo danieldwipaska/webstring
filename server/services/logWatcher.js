@@ -116,14 +116,22 @@ function parseLogTargetEntry(rawEntry) {
 }
 
 function mapLogLevelToStatusAndMethod(levelRaw) {
+  if (typeof levelRaw === 'number' && Number.isFinite(levelRaw)) {
+    // Pino / Bunyan numeric log levels: 10=trace, 20=debug, 30=info, 40=warn, 50=error, 60=fatal
+    if (levelRaw >= 50) return { method: 'ERROR', statusCode: 500 };
+    if (levelRaw >= 40) return { method: 'WARN', statusCode: 400 };
+    if (levelRaw <= 20) return { method: 'DEBUG', statusCode: 200 };
+    return { method: 'INFO', statusCode: 200 };
+  }
+
   const level = (levelRaw || 'info').toString().toUpperCase();
-  if (level === 'ERROR' || level === 'FATAL' || level === 'CRIT') {
+  if (level === 'ERROR' || level === 'FATAL' || level === 'CRIT' || level === 'CRITICAL') {
     return { method: 'ERROR', statusCode: 500 };
   }
   if (level === 'WARN' || level === 'WARNING') {
     return { method: 'WARN', statusCode: 400 };
   }
-  if (level === 'DEBUG' || level === 'VERBOSE' || level === 'SILLY') {
+  if (level === 'DEBUG' || level === 'VERBOSE' || level === 'SILLY' || level === 'TRACE') {
     return { method: 'DEBUG', statusCode: 200 };
   }
   return { method: 'INFO', statusCode: 200 };
@@ -153,55 +161,77 @@ function normalizeTimestamp(rawTs) {
   return Number.isNaN(d.getTime()) ? null : d.toISOString();
 }
 
-function extractWinstonDetail(obj) {
+function extractLogDetail(obj) {
   if (typeof obj.stack_trace === 'string' && obj.stack_trace) return obj.stack_trace;
   if (typeof obj.stack === 'string' && obj.stack) return obj.stack;
   if (typeof obj.error === 'string' && obj.error) return obj.error;
+  if (obj.err && typeof obj.err === 'object') {
+    if (typeof obj.err.stack === 'string' && obj.err.stack) return obj.err.stack;
+    if (typeof obj.err.message === 'string' && obj.err.message) return obj.err.message;
+  }
   return '';
 }
 
 /**
  * Parses a single log line from:
- * 1) JSON-line HTTP logs (e.g. NestJS CustomLoggerService)
+ * 1) JSON-line HTTP logs (e.g. NestJS CustomLoggerService, Pino/Fastify HTTP)
  * 2) Nginx/Apache Combined Log Format
- * 3) General / Winston JSON or plain-text application logs (e.g. combined-*.log / error-*.log)
+ * 3) General / Winston / Pino JSON or plain-text application logs (e.g. combined-*.log / error-*.log)
  */
 export function parseLogLine(line, sourceLabel, options = {}) {
   const trimmed = line.trim();
   if (!trimmed) return null;
 
-  // 1. JSON-line logs (HTTP or Winston application logs)
+  // 1. JSON-line logs (HTTP or Winston/Pino application logs)
   if (trimmed.startsWith('{')) {
     try {
       const obj = JSON.parse(trimmed);
       const parsedTs = normalizeTimestamp(obj.timestamp || obj.time || obj.date) || options.fallbackTimestamp || null;
 
-      if (obj && typeof obj.method === 'string' && (obj.url || obj.path) && obj.statusCode !== undefined) {
+      // Direct HTTP JSON or Pino-HTTP ({ req: { method, url }, res: { statusCode } })
+      const httpMethod = typeof obj.method === 'string' ? obj.method : obj.req && typeof obj.req.method === 'string' ? obj.req.method : null;
+      const httpPath = obj.url || obj.path || (obj.req && (obj.req.url || obj.req.path));
+      const httpStatus = obj.statusCode !== undefined ? obj.statusCode : obj.res && obj.res.statusCode;
+
+      if (httpMethod && httpPath && httpStatus !== undefined) {
+        const ip =
+          (typeof obj.ipAddress === 'string' && obj.ipAddress) ||
+          (typeof obj.ip === 'string' && obj.ip) ||
+          (obj.req && typeof obj.req.remoteAddress === 'string' && obj.req.remoteAddress) ||
+          '127.0.0.1';
+        const ua =
+          (typeof obj.userAgent === 'string' && obj.userAgent) ||
+          (obj.req && obj.req.headers && typeof obj.req.headers['user-agent'] === 'string' && obj.req.headers['user-agent']) ||
+          '';
+
         return {
-          ip: typeof obj.ipAddress === 'string' ? obj.ipAddress : typeof obj.ip === 'string' ? obj.ip : '127.0.0.1',
-          method: obj.method.toUpperCase(),
-          path: obj.url || obj.path,
+          ip,
+          method: httpMethod.toUpperCase(),
+          path: String(httpPath),
           detail: '',
-          statusCode: parseInt(obj.statusCode, 10) || 200,
+          statusCode: parseInt(httpStatus, 10) || 200,
           responseTimeMs: Math.round(Number(obj.responseTime ?? obj.responseTimeMs ?? 0) || 0),
-          userAgent: typeof obj.userAgent === 'string' ? obj.userAgent : '',
+          userAgent: ua,
           source: sourceLabel,
           isHttp: true,
           timestamp: parsedTs || new Date().toISOString(),
         };
       }
 
-      if (obj && (typeof obj.message === 'string' || typeof obj.level === 'string')) {
+      const rawMessage = typeof obj.message === 'string' ? obj.message : typeof obj.msg === 'string' ? obj.msg : null;
+      if (obj && (rawMessage !== null || typeof obj.level === 'string' || typeof obj.level === 'number')) {
         const { method, statusCode } = mapLogLevelToStatusAndMethod(obj.level);
         const contextPrefix = typeof obj.context === 'string' && obj.context ? `[${obj.context}] ` : '';
         const servicePrefix =
-          !contextPrefix && typeof obj.service === 'string' && obj.service ? `[${obj.service}] ` : '';
-        const msg = typeof obj.message === 'string' ? obj.message : JSON.stringify(obj);
+          !contextPrefix && typeof (obj.service || obj.name) === 'string' && (obj.service || obj.name)
+            ? `[${obj.service || obj.name}] `
+            : '';
+        const msg = rawMessage !== null ? rawMessage : JSON.stringify(obj);
         return {
           ip: typeof obj.ipAddress === 'string' ? obj.ipAddress : typeof obj.ip === 'string' ? obj.ip : 'app',
           method,
           path: `${contextPrefix}${servicePrefix}${msg}`,
-          detail: extractWinstonDetail(obj),
+          detail: extractLogDetail(obj),
           statusCode,
           responseTimeMs: 0,
           userAgent: '',
@@ -218,7 +248,7 @@ export function parseLogLine(line, sourceLabel, options = {}) {
 
   // 2. Nginx / Apache Combined Log Format
   const nginxMatch = trimmed.match(
-    /^(\S+) \S+ \S+ \[(.*?)\] "(GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS) (\S+).*?" (\d{3}) \S+(?: "[^"]*" "([^"]*)")?/
+    /^(\S+) \S+ \S+ \[(.*?)\] "([A-Z]+) (\S+).*?" (\d{3}) \S+(?: "[^"]*" "([^"]*)")?/
   );
   if (nginxMatch) {
     const parsedTs = normalizeTimestamp(nginxMatch[2]) || options.fallbackTimestamp || new Date().toISOString();

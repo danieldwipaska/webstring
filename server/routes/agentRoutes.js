@@ -1,5 +1,6 @@
 import express from 'express';
 import { protect } from '../middleware/auth.js';
+import { agentLimiter } from '../middleware/rateLimiter.js';
 import {
   listAgentNodes,
   processAgentEvent,
@@ -33,7 +34,7 @@ function requireAgentKey(req, res, next) {
 }
 
 // POST /api/agents/heartbeat - Remote device and application telemetry ingestion
-router.post('/heartbeat', requireAgentKey, async (req, res) => {
+router.post('/heartbeat', agentLimiter, requireAgentKey, async (req, res) => {
   try {
     const io = req.app.get('io');
     const clientIp = req.ip || req.socket?.remoteAddress || '';
@@ -46,7 +47,7 @@ router.post('/heartbeat', requireAgentKey, async (req, res) => {
 });
 
 // POST /api/agents/event - Immediate error/event reporting from remote agent
-router.post('/event', requireAgentKey, async (req, res) => {
+router.post('/event', agentLimiter, requireAgentKey, async (req, res) => {
   try {
     const io = req.app.get('io');
     const clientIp = req.ip || req.socket?.remoteAddress || '';

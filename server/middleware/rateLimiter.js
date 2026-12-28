@@ -127,3 +127,13 @@ export const apiLimiter = createRateLimiter({
   keyPrefix: 'api_rl',
   isAuth: false,
 });
+
+// 3. Remote Agent Telemetry Rate Limiter (Higher ceiling for multi-agent shared IPs/NATs)
+const agentRateMax = parseInt(process.env.AGENT_RATE_LIMIT_MAX || '600', 10);
+export const agentLimiter = createRateLimiter({
+  windowMs: 60 * 1000,
+  max: Number.isFinite(agentRateMax) && agentRateMax > 0 ? agentRateMax : 600,
+  message: 'Too many agent telemetry requests from this IP.',
+  keyPrefix: 'agent_rl',
+  isAuth: false,
+});

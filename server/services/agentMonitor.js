@@ -90,21 +90,75 @@ function toFiniteNumber(val, fallback = 0) {
   return Number.isFinite(num) ? num : fallback;
 }
 
-function normalizePrinters(printersRaw) {
-  if (!Array.isArray(printersRaw)) return [];
+const CRITICAL_APP_STATES = new Set([
+  'disconnected',
+  'error',
+  'failed',
+  'crashed',
+  'offline',
+  'expired',
+  'logged_out',
+]);
+const HIGH_APP_STATES = new Set(['stopped', 'qr_ready', 'unhealthy', 'timeout']);
+const DEGRADED_APP_STATES = new Set(['degraded', 'warning']);
+const DOWN_APP_STATES = new Set([
+  ...CRITICAL_APP_STATES,
+  ...HIGH_APP_STATES,
+  ...DEGRADED_APP_STATES,
+]);
+const HEALTHY_APP_STATES = new Set(['connected', 'online', 'healthy', 'ready', 'ok']);
+
+function normalizePeripheralList(itemsRaw, defaultKind = 'peripheral') {
+  if (!Array.isArray(itemsRaw)) return [];
   const now = new Date();
-  return printersRaw
+  return itemsRaw
     .filter((p) => p && typeof p.slot === 'string' && p.slot.trim())
-    .slice(0, 12)
-    .map((p) => ({
-      slot: String(p.slot).trim().slice(0, 48),
-      label: String(p.label || p.slot).trim().slice(0, 64),
-      path: String(p.path || '').trim().slice(0, 160),
-      connected: Boolean(p.connected),
-      writable: Boolean(p.writable),
-      error: String(p.error || '').trim().slice(0, 240),
-      lastCheckedAt: now,
-    }));
+    .slice(0, 24)
+    .map((p) => {
+      const hasBoolConnected = typeof p.connected === 'boolean';
+      const statusLower = String(p.status || '').trim().toLowerCase();
+      const connected = hasBoolConnected
+        ? p.connected
+        : ['connected', 'online', 'ok', 'ready'].includes(statusLower);
+
+      return {
+        slot: String(p.slot).trim().slice(0, 48),
+        kind: String(p.kind || defaultKind).trim().toLowerCase().slice(0, 32) || defaultKind,
+        label: String(p.label || p.slot).trim().slice(0, 64),
+        path: String(p.path || '').trim().slice(0, 160),
+        connected,
+        writable: Boolean(p.writable),
+        error: String(p.error || '').trim().slice(0, 240),
+        lastCheckedAt: now,
+      };
+    });
+}
+
+function normalizePrinters(printersRaw) {
+  return normalizePeripheralList(printersRaw, 'printer');
+}
+
+function normalizePeripherals(peripheralsRaw) {
+  return normalizePeripheralList(peripheralsRaw, 'peripheral');
+}
+
+function normalizeAppMetrics(metricsRaw) {
+  if (!metricsRaw || typeof metricsRaw !== 'object' || Array.isArray(metricsRaw)) {
+    return {};
+  }
+  const clean = {};
+  for (const [rawKey, rawVal] of Object.entries(metricsRaw).slice(0, 24)) {
+    const key = String(rawKey || '').trim().slice(0, 48);
+    if (!key) continue;
+    if (typeof rawVal === 'number' && Number.isFinite(rawVal)) {
+      clean[key] = rawVal;
+    } else if (typeof rawVal === 'boolean') {
+      clean[key] = rawVal;
+    } else if (typeof rawVal === 'string') {
+      clean[key] = rawVal.trim().slice(0, 120);
+    }
+  }
+  return clean;
 }
 
 function normalizeSystem(sysRaw = {}) {
@@ -137,7 +191,127 @@ function normalizeApp(appRaw = {}) {
     lastPrintError: String(appRaw.lastPrintError || '').slice(0, 300),
     healthStatus,
     lastError: String(appRaw.lastError || '').slice(0, 500),
+    metrics: normalizeAppMetrics(appRaw.metrics),
   };
+}
+
+function getAppDownSeverity(healthStatus) {
+  if (CRITICAL_APP_STATES.has(healthStatus)) return 'critical';
+  if (HIGH_APP_STATES.has(healthStatus)) return 'high';
+  return 'medium';
+}
+
+function formatDetailLabel(rawKey) {
+  return String(rawKey)
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .replace(/[_-]+/g, ' ')
+    .replace(/\b\w/g, (c) => c.toUpperCase())
+    .slice(0, 64);
+}
+
+function buildEventDiscordFields(details) {
+  if (!details || typeof details !== 'object' || Array.isArray(details)) return [];
+  const fields = [];
+  for (const [key, val] of Object.entries(details)) {
+    if (fields.length >= 8) break;
+    if (val === undefined || val === null || val === '') continue;
+
+    let formattedVal;
+    if (typeof val === 'string' || typeof val === 'number' || typeof val === 'boolean') {
+      formattedVal = String(val);
+    } else {
+      try {
+        formattedVal = JSON.stringify(val);
+      } catch {
+        continue;
+      }
+    }
+
+    if (!formattedVal) continue;
+    const isPathKey = key.toLowerCase().includes('path');
+    fields.push({
+      name: formatDetailLabel(key),
+      value: isPathKey ? `\`${formattedVal.slice(0, 200)}\`` : formattedVal.slice(0, 512),
+      inline: formattedVal.length <= 60,
+    });
+  }
+  return fields;
+}
+
+function formatAlertTimestamp(tsMs) {
+  const tz = typeof process.env.ALERT_TIMEZONE === 'string' ? process.env.ALERT_TIMEZONE.trim() : '';
+  if (tz) {
+    try {
+      return new Date(tsMs).toLocaleString('en-US', { timeZone: tz });
+    } catch {
+      // Fallback to UTC ISO string when timezone is invalid
+    }
+  }
+  return new Date(tsMs).toISOString();
+}
+
+async function notifyPeripheralTransitions({
+  previousList = [],
+  currentList = [],
+  isPrinterList,
+  nodeId,
+  name,
+  clientIp,
+  now,
+  io,
+}) {
+  const prevMap = new Map(previousList.map((p) => [p.slot, p]));
+  for (const item of currentList) {
+    const prevItem = prevMap.get(item.slot);
+    const wasConnected = prevItem ? Boolean(prevItem.connected) : true;
+    const kindLabel = isPrinterList ? 'Printer' : `Peripheral (${item.kind || 'device'})`;
+    const slotFieldLabel = isPrinterList ? 'Printer Slot' : 'Peripheral Slot';
+    const disconnectedType = isPrinterList ? 'PRINTER_DISCONNECTED' : 'PERIPHERAL_DISCONNECTED';
+    const reconnectedType = isPrinterList ? 'PRINTER_RECONNECTED' : 'PERIPHERAL_RECONNECTED';
+
+    if (wasConnected && !item.connected) {
+      await notifyAgentAlert(
+        {
+          type: disconnectedType,
+          severity: 'critical',
+          title: `${kindLabel} Disconnected on ${name}: ${item.label}`,
+          description: `${kindLabel} slot "${item.slot}" (${item.path || 'no path'}) is unreachable or unavailable. Error: ${item.error || 'Device missing'}`,
+          sourceIp: clientIp || 'Remote Agent',
+          metadata: isPrinterList ? { nodeId, printer: item } : { nodeId, peripheral: item },
+          status: 'active',
+          timestamp: now,
+        },
+        [
+          { name: slotFieldLabel, value: item.slot, inline: true },
+          ...(isPrinterList ? [] : [{ name: 'Kind', value: item.kind || 'peripheral', inline: true }]),
+          { name: 'Device Path', value: `\`${item.path || '-'}\``, inline: true },
+          { name: 'Error', value: item.error || 'Device not found / unavailable', inline: false },
+        ],
+        io,
+        name
+      );
+    } else if (prevItem && !prevItem.connected && item.connected) {
+      await notifyAgentAlert(
+        {
+          type: reconnectedType,
+          severity: 'low',
+          title: `${kindLabel} Reconnected on ${name}: ${item.label}`,
+          description: `${kindLabel} slot "${item.slot}" (${item.path || 'no path'}) is connected and ready again.`,
+          sourceIp: clientIp || 'Remote Agent',
+          metadata: isPrinterList ? { nodeId, printer: item } : { nodeId, peripheral: item },
+          status: 'resolved',
+          timestamp: now,
+        },
+        [
+          { name: slotFieldLabel, value: item.slot, inline: true },
+          ...(isPrinterList ? [] : [{ name: 'Kind', value: item.kind || 'peripheral', inline: true }]),
+          { name: 'Device Path', value: `\`${item.path || '-'}\``, inline: true },
+        ],
+        io,
+        name
+      );
+    }
+  }
 }
 
 /**
@@ -158,6 +332,8 @@ export async function processAgentHeartbeat(payload, clientIp, io) {
   const system = normalizeSystem(payload?.system);
   const app = normalizeApp(payload?.app);
   const printers = normalizePrinters(payload?.printers);
+  const peripherals = normalizePeripherals(payload?.peripherals);
+  const allPeripherals = [...printers, ...peripherals];
   const now = new Date();
 
   let previous = nodeCache.get(nodeId) || null;
@@ -166,34 +342,39 @@ export async function processAgentHeartbeat(payload, clientIp, io) {
   }
 
   const tempThreshold = parseInt(process.env.AGENT_TEMP_THRESHOLD || '75', 10);
-  const hasDisconnectedPrinter = printers.some((p) => !p.connected);
+  const hasDisconnectedPeripheral = allPeripherals.some((p) => !p.connected);
   const isOverheating = system.cpuTempC !== null && system.cpuTempC >= tempThreshold;
-  let nextStatus = hasDisconnectedPrinter || isOverheating ? 'degraded' : 'online';
+  const reportedDegraded = String(payload?.status || '').trim().toLowerCase() === 'degraded';
 
   // Application health is independent of the host heartbeat: a reachable host
-  // may still have a disconnected WhatsApp client or another failed service.
+  // may still have a disconnected client, failed worker, or degraded dependency.
   const previousAppStatus = previous?.app?.healthStatus || 'unknown';
-  const downAppStates = ['disconnected', 'error', 'stopped', 'expired', 'logged_out', 'qr_ready'];
-  const healthyAppStates = ['connected', 'online', 'healthy', 'ready'];
-  const isAppDown = downAppStates.includes(app.healthStatus);
-  if (isAppDown) nextStatus = 'degraded';
-  const wasAppDown = downAppStates.includes(previousAppStatus);
-  const isAppHealthy = healthyAppStates.includes(app.healthStatus);
-  const wasAppHealthy = healthyAppStates.includes(previousAppStatus);
-  if (previous && ((wasAppDown && isAppHealthy) || (wasAppHealthy && isAppDown))) {
-    const recovered = wasAppDown && isAppHealthy;
+  const isAppDown = DOWN_APP_STATES.has(app.healthStatus);
+  const wasAppDown = DOWN_APP_STATES.has(previousAppStatus);
+  const isAppHealthy = HEALTHY_APP_STATES.has(app.healthStatus);
+
+  let nextStatus =
+    hasDisconnectedPeripheral || isOverheating || isAppDown || reportedDegraded ? 'degraded' : 'online';
+
+  const initialFailureAlert =
+    !previous && ['error', 'failed', 'crashed'].includes(app.healthStatus);
+  const transitionedToDown = Boolean(previous && !wasAppDown && isAppDown);
+  const transitionedToHealthy = Boolean(previous && wasAppDown && isAppHealthy);
+
+  if (initialFailureAlert || transitionedToDown || transitionedToHealthy) {
+    const recovered = transitionedToHealthy;
     const label = app.name || name;
     await notifyAgentAlert(
       {
         type: recovered ? 'APPLICATION_RECOVERED' : 'APPLICATION_HEALTH_CHANGED',
-        severity: recovered ? 'low' : (isAppDown ? 'critical' : 'medium'),
+        severity: recovered ? 'low' : getAppDownSeverity(app.healthStatus),
         title: recovered ? `Application Recovered: ${label}` : `Application ${app.healthStatus}: ${label}`,
         description: recovered
           ? `${label} on device "${name}" (${nodeId}) recovered and is reporting ${app.healthStatus}.`
-          : `${label} on device "${name}" (${nodeId}) changed to ${app.healthStatus}.${app.lastError ? ` Details: ${app.lastError}` : ''}`,
+          : `${label} on device "${name}" (${nodeId}) reported ${app.healthStatus}.${app.lastError ? ` Details: ${app.lastError}` : ''}`,
         sourceIp: clientIp || 'Remote Agent',
         metadata: { nodeId, appName: app.name, healthStatus: app.healthStatus, lastError: app.lastError },
-        status: recovered ? 'resolved' : (isAppDown ? 'active' : 'resolved'),
+        status: recovered ? 'resolved' : 'active',
         timestamp: now,
       },
       [
@@ -215,66 +396,49 @@ export async function processAgentHeartbeat(payload, clientIp, io) {
         title: `Device Back Online: ${name}`,
         description: `Remote node "${name}" (${nodeId}) reconnected and resumed sending heartbeats.`,
         sourceIp: clientIp || 'Remote Agent',
-        metadata: { nodeId, printers },
+        metadata: { nodeId, printers, peripherals },
         status: 'resolved',
         timestamp: now,
       },
       [
         { name: 'Node ID', value: nodeId, inline: true },
-        ...(printers.length ? [{ name: 'Peripherals', value: printers.map((p) => `${p.label}: ${p.connected ? 'OK' : 'DOWN'}`).join('\n'), inline: false }] : []),
+        ...(allPeripherals.length
+          ? [
+              {
+                name: 'Peripherals',
+                value: allPeripherals.map((p) => `${p.label}: ${p.connected ? 'OK' : 'DOWN'}`).join('\n'),
+                inline: false,
+              },
+            ]
+          : []),
       ],
       io,
       name
     );
   }
 
-  // 2. Printer connection state transitions
-  const prevPrinterMap = new Map((previous?.printers || []).map((p) => [p.slot, p]));
-  for (const printer of printers) {
-    const prevPrinter = prevPrinterMap.get(printer.slot);
-    const wasConnected = prevPrinter ? Boolean(prevPrinter.connected) : true;
+  // 2. Printer & peripheral connection state transitions
+  await notifyPeripheralTransitions({
+    previousList: previous?.printers || [],
+    currentList: printers,
+    isPrinterList: true,
+    nodeId,
+    name,
+    clientIp,
+    now,
+    io,
+  });
 
-    if (wasConnected && !printer.connected) {
-      await notifyAgentAlert(
-        {
-          type: 'PRINTER_DISCONNECTED',
-          severity: 'critical',
-          title: `Printer Disconnected on ${name}: ${printer.label}`,
-          description: `Printer slot "${printer.slot}" (${printer.path || 'no path'}) is unreachable or not writable. Error: ${printer.error || 'Device missing'}`,
-          sourceIp: clientIp || 'Remote Agent',
-          metadata: { nodeId, printer },
-          status: 'active',
-          timestamp: now,
-        },
-        [
-          { name: 'Printer Slot', value: printer.slot, inline: true },
-          { name: 'Device Path', value: `\`${printer.path || '-'}\``, inline: true },
-          { name: 'Error', value: printer.error || 'Device not found / not writable', inline: false },
-        ],
-        io,
-        name
-      );
-    } else if (prevPrinter && !prevPrinter.connected && printer.connected) {
-      await notifyAgentAlert(
-        {
-          type: 'PRINTER_RECONNECTED',
-          severity: 'low',
-          title: `Printer Reconnected on ${name}: ${printer.label}`,
-          description: `Printer slot "${printer.slot}" (${printer.path}) is connected and ready again.`,
-          sourceIp: clientIp || 'Remote Agent',
-          metadata: { nodeId, printer },
-          status: 'resolved',
-          timestamp: now,
-        },
-        [
-          { name: 'Printer Slot', value: printer.slot, inline: true },
-          { name: 'Device Path', value: `\`${printer.path || '-'}\``, inline: true },
-        ],
-        io,
-        name
-      );
-    }
-  }
+  await notifyPeripheralTransitions({
+    previousList: previous?.peripherals || [],
+    currentList: peripherals,
+    isPrinterList: false,
+    nodeId,
+    name,
+    clientIp,
+    now,
+    io,
+  });
 
   // 3. Generic host CPU temperature threshold check
   if (isOverheating && !isCooldownActive(`NODE_HIGH_TEMP:${nodeId}`)) {
@@ -308,6 +472,7 @@ export async function processAgentHeartbeat(payload, clientIp, io) {
     system,
     app,
     printers,
+    peripherals,
   };
 
   if (getDBStatus().isConnected) {
@@ -327,7 +492,7 @@ export async function processAgentHeartbeat(payload, clientIp, io) {
 }
 
 /**
- * Processes an immediate event reported by a remote agent (such as a failed receipt print).
+ * Processes an immediate event reported by a remote agent (any application or peripheral event).
  */
 export async function processAgentEvent(payload, clientIp, io) {
   await hydrateAgentCache();
@@ -341,11 +506,18 @@ export async function processAgentEvent(payload, clientIp, io) {
 
   const cached = nodeCache.get(nodeId);
   const name = String(payload?.name || cached?.name || nodeId).trim().slice(0, 80);
-  const eventType = String(payload?.type || 'PRINT_FAILED').trim().slice(0, 48);
+  const eventType = String(payload?.type || 'APP_EVENT').trim().slice(0, 48) || 'APP_EVENT';
   const severity = ['low', 'medium', 'high', 'critical'].includes(payload?.severity) ? payload.severity : 'high';
-  const title = String(payload?.title || `Print Error on ${name}`).trim().slice(0, 200);
-  const description = String(payload?.description || 'An error occurred on the remote print server.').trim().slice(0, 1000);
-  const details = payload?.details && typeof payload.details === 'object' ? payload.details : {};
+  const title = String(payload?.title || `Event on ${name}: ${eventType}`).trim().slice(0, 200);
+  const description = String(
+    payload?.description || 'An application event was reported by the remote agent.'
+  )
+    .trim()
+    .slice(0, 1000);
+  const details =
+    payload?.details && typeof payload.details === 'object' && !Array.isArray(payload.details)
+      ? payload.details
+      : {};
   const now = new Date();
 
   if (cached) {
@@ -354,18 +526,32 @@ export async function processAgentEvent(payload, clientIp, io) {
       cached.app = {
         ...(cached.app || {}),
         failedPrints: (cached.app?.failedPrints || 0) + 1,
-        lastPrintError: description,
+        lastPrintError: description.slice(0, 300),
+      };
+    } else if (severity === 'high' || severity === 'critical') {
+      cached.app = {
+        ...(cached.app || {}),
+        lastError: description.slice(0, 500),
       };
     }
     nodeCache.set(nodeId, cached);
     if (io) io.emit('agent:update', cached);
   }
 
-  const cooldownKey = `EVENT:${nodeId}:${eventType}:${details.printer || 'default'}`;
+  const targetKey =
+    details.target ||
+    details.printer ||
+    details.peripheral ||
+    details.slot ||
+    details.sessionId ||
+    details.service ||
+    details.key ||
+    'default';
+  const cooldownKey = `EVENT:${nodeId}:${eventType}:${String(targetKey).slice(0, 64)}`;
   if (!isCooldownActive(cooldownKey, PRINT_EVENT_COOLDOWN_MS)) {
     await notifyAgentAlert(
       {
-        type: eventType === 'PRINT_FAILED' ? 'PRINT_FAILED' : 'SYSTEM_ERROR',
+        type: eventType,
         severity,
         title,
         description,
@@ -374,10 +560,7 @@ export async function processAgentEvent(payload, clientIp, io) {
         status: 'active',
         timestamp: now,
       },
-      [
-        { name: 'Printer', value: details.printer || '-', inline: true },
-        { name: 'Device Path', value: `\`${details.devicePath || '-'}\``, inline: true },
-      ],
+      buildEventDiscordFields(details),
       io,
       name
     );
@@ -429,7 +612,7 @@ export async function checkOfflineAgents(io) {
         },
         [
           { name: 'Node ID', value: nodeId, inline: true },
-          { name: 'Last Seen', value: new Date(lastSeenMs).toLocaleString('id-ID', { timeZone: 'Asia/Jakarta' }), inline: true },
+          { name: 'Last Seen', value: formatAlertTimestamp(lastSeenMs), inline: true },
           {
             name: 'Last Temp / CPU',
             value: `${node.system?.cpuTempC ?? '-'}°C / ${node.system?.cpuLoad ?? 0}%`,

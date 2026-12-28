@@ -226,7 +226,7 @@ function renderNodesList() {
       <div class="card" style="padding: 2rem;">
         <h3 style="margin-bottom: 0.5rem;">No Devices Connected Yet</h3>
         <p style="color: var(--text-muted); font-size: 0.9rem; line-height: 1.6;">
-          Configure <code>WEBSTRING_URL</code> and <code>WEBSTRING_AGENT_KEY</code> in a monitored application's environment, then start or restart it. Devices appear automatically after the first heartbeat.
+          Configure <code>WEBSTRING_URL</code> and <code>WEBSTRING_AGENT_KEY</code> in any Node.js/TypeScript app using <code>webstring-agent-sdk</code>, or send <code>POST /api/agents/heartbeat</code> with the <code>X-Agent-Key</code> header from any server, worker, IoT device, or printer node. Devices appear automatically after the first heartbeat.
         </p>
       </div>
     `;
@@ -237,7 +237,23 @@ function renderNodesList() {
     .map((node) => {
       const sys = node.system || {};
       const app = node.app || {};
-      const printers = Array.isArray(node.printers) ? node.printers : [];
+      const printers = (Array.isArray(node.printers) ? node.printers : []).map((p) => ({
+        ...p,
+        kind: p.kind || 'printer',
+      }));
+      const peripherals = (Array.isArray(node.peripherals) ? node.peripherals : []).map((p) => ({
+        ...p,
+        kind: p.kind || 'peripheral',
+      }));
+      const allPeripherals = [...printers, ...peripherals];
+      const appMetrics =
+        app.metrics && typeof app.metrics === 'object' && !Array.isArray(app.metrics)
+          ? Object.entries(app.metrics)
+          : [];
+      const hasPrintStats =
+        (Number(app.totalPrints) || 0) > 0 ||
+        (Number(app.failedPrints) || 0) > 0 ||
+        Boolean(app.lastPrintAt);
       const tempText = sys.cpuTempC !== null && sys.cpuTempC !== undefined ? `${escapeHtml(sys.cpuTempC)}°C` : 'N/A';
 
       return `
@@ -277,9 +293,30 @@ function renderNodesList() {
             <div style="background: var(--bg-panel); padding: 0.85rem; border-radius: var(--radius-md); border: 1px solid var(--border-color);">
               <div style="font-size: 0.78rem; color: var(--text-muted);">Application (${escapeHtml(app.name || 'agent')})</div>
               <div class="mono" style="font-size: 1.15rem; font-weight: 700; margin-top: 0.2rem;">${escapeHtml((app.healthStatus || 'unknown').toUpperCase())}</div>
-              <div class="mono" style="font-size: 0.75rem; color: var(--text-dim); margin-top: 0.2rem;">App Up: ${escapeHtml(formatUptime(app.uptimeSeconds))}</div>
+              <div class="mono" style="font-size: 0.75rem; color: var(--text-dim); margin-top: 0.2rem;">App Up: ${escapeHtml(formatUptime(app.uptimeSeconds))}${app.version ? ` · v${escapeHtml(app.version)}` : ''}</div>
             </div>
           </div>
+
+          ${
+            hasPrintStats || appMetrics.length > 0
+              ? `<div style="display: flex; flex-wrap: wrap; gap: 0.6rem; margin-bottom: 1rem;">
+                  ${
+                    hasPrintStats
+                      ? `<span class="mono" style="font-size: 0.78rem; padding: 0.3rem 0.65rem; border-radius: var(--radius-sm); background: var(--bg-panel); border: 1px solid var(--border-color); color: var(--text-muted);">
+                          Prints: <strong style="color: var(--text-main);">${escapeHtml(app.totalPrints ?? 0)}</strong> ok · <strong style="color: ${(app.failedPrints || 0) > 0 ? 'var(--color-danger)' : 'var(--text-main)'};">${escapeHtml(app.failedPrints ?? 0)}</strong> failed${app.lastPrintAt ? ` · Last: ${escapeHtml(formatRelativeTime(app.lastPrintAt))}` : ''}
+                        </span>`
+                      : ''
+                  }
+                  ${appMetrics
+                    .map(
+                      ([k, v]) => `<span class="mono" style="font-size: 0.78rem; padding: 0.3rem 0.65rem; border-radius: var(--radius-sm); background: var(--bg-panel); border: 1px solid var(--border-color); color: var(--text-muted);">
+                        ${escapeHtml(k)}: <strong style="color: var(--text-main);">${escapeHtml(String(v))}</strong>
+                      </span>`
+                    )
+                    .join('')}
+                </div>`
+              : ''
+          }
 
           ${
             (app.lastError || app.lastPrintError)
@@ -289,24 +326,26 @@ function renderNodesList() {
               : ''
           }
 
-          ${printers.length > 0 ? `
+          ${allPeripherals.length > 0 ? `
           <div class="table-responsive">
             <table class="data-table">
               <thead>
                 <tr>
-                  <th>Slot</th>
-                  <th>Device Path</th>
+                  <th>Peripheral / Slot</th>
+                  <th>Kind</th>
+                  <th>Device Path / Target</th>
                   <th>Status</th>
                   <th>Detail</th>
                 </tr>
               </thead>
               <tbody>
                 ${
-                  printers
+                  allPeripherals
                     .map(
                           (p) => `
                         <tr>
                           <td class="mono" style="font-weight: 600;">${escapeHtml(p.label || p.slot)}</td>
+                          <td class="mono" style="font-size: 0.78rem; color: var(--text-muted);">${escapeHtml((p.kind || 'peripheral').toUpperCase())}</td>
                           <td class="mono">${escapeHtml(p.path || '-')}</td>
                           <td>
                             <span class="severity-badge ${p.connected ? 'severity-low' : 'severity-critical'}">
@@ -314,7 +353,7 @@ function renderNodesList() {
                             </span>
                           </td>
                           <td style="font-size: 0.85rem; color: ${p.connected ? 'var(--text-muted)' : '#fca5a5'};">
-                            ${escapeHtml(p.connected ? 'Ready & writable' : p.error || 'Device not accessible')}
+                            ${escapeHtml(p.connected ? 'Ready & operational' : p.error || 'Device not accessible')}
                           </td>
                         </tr>
                       `
