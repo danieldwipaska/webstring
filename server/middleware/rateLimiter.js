@@ -16,7 +16,7 @@ function cleanupExpiredEntries(now) {
 // Periodic cleanup of expired rate limit records (runs every 5 minutes)
 setInterval(() => {
   cleanupExpiredEntries(Date.now());
-}, 5 * 60 * 1000);
+}, 5 * 60 * 1000).unref();
 
 /**
  * Creates a rate limiter middleware instance.

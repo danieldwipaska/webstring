@@ -90,16 +90,16 @@ function toFiniteNumber(val, fallback = 0) {
   return Number.isFinite(num) ? num : fallback;
 }
 
+const CRITICAL_AUTH_STATES = new Set(['expired', 'logged_out']);
 const CRITICAL_APP_STATES = new Set([
   'disconnected',
   'error',
   'failed',
   'crashed',
   'offline',
-  'expired',
-  'logged_out',
+  ...CRITICAL_AUTH_STATES,
 ]);
-const HIGH_APP_STATES = new Set(['stopped', 'qr_ready', 'unhealthy', 'timeout']);
+const HIGH_APP_STATES = new Set(['stopped', 'qr_ready', 'pairing_code', 'unhealthy', 'timeout']);
 const DEGRADED_APP_STATES = new Set(['degraded', 'warning']);
 const DOWN_APP_STATES = new Set([
   ...CRITICAL_APP_STATES,
@@ -107,6 +107,7 @@ const DOWN_APP_STATES = new Set([
   ...DEGRADED_APP_STATES,
 ]);
 const HEALTHY_APP_STATES = new Set(['connected', 'online', 'healthy', 'ready', 'ok']);
+const TRANSITIONAL_APP_STATES = new Set(['starting', 'initializing', 'reconnecting', 'paused', 'unknown']);
 
 function normalizePeripheralList(itemsRaw, defaultKind = 'peripheral') {
   if (!Array.isArray(itemsRaw)) return [];
@@ -250,6 +251,18 @@ function formatAlertTimestamp(tsMs) {
   return new Date(tsMs).toISOString();
 }
 
+function formatAppMetricsSummary(metrics) {
+  if (!metrics || typeof metrics !== 'object' || Array.isArray(metrics)) return '';
+  const entries = Object.entries(metrics).slice(0, 6);
+  if (entries.length === 0) return '';
+  return entries.map(([k, v]) => `${k}=${v}`).join(', ').slice(0, 500);
+}
+
+function formatAppLabel(app) {
+  const name = app?.name || 'Remote Agent';
+  return app?.version ? `${name} v${app.version}` : name;
+}
+
 async function notifyPeripheralTransitions({
   previousList = [],
   currentList = [],
@@ -349,59 +362,47 @@ export async function processAgentHeartbeat(payload, clientIp, io) {
   // Application health is independent of the host heartbeat: a reachable host
   // may still have a disconnected client, failed worker, or degraded dependency.
   const previousAppStatus = previous?.app?.healthStatus || 'unknown';
+  const prevAppDownNotified = previous
+    ? typeof previous.appDownNotified === 'boolean'
+      ? previous.appDownNotified
+      : DOWN_APP_STATES.has(previousAppStatus)
+    : false;
+  const prevAppAlertStatus = previous?.lastAppAlertStatus || '';
   const isAppDown = DOWN_APP_STATES.has(app.healthStatus);
-  const wasAppDown = DOWN_APP_STATES.has(previousAppStatus);
   const isAppHealthy = HEALTHY_APP_STATES.has(app.healthStatus);
+  const isTransitional = TRANSITIONAL_APP_STATES.has(app.healthStatus);
+  const wasNodeOffline = Boolean(previous && (previous.status === 'offline' || previous.offlineNotified));
 
   let nextStatus =
     hasDisconnectedPeripheral || isOverheating || isAppDown || reportedDegraded ? 'degraded' : 'online';
 
-  const initialFailureAlert =
-    !previous && ['error', 'failed', 'crashed'].includes(app.healthStatus);
-  const transitionedToDown = Boolean(previous && !wasAppDown && isAppDown);
-  const transitionedToHealthy = Boolean(previous && wasAppDown && isAppHealthy);
+  let nextAppDownNotified = prevAppDownNotified;
+  let nextAppAlertStatus = prevAppAlertStatus;
+  let shouldAlertAppDown = false;
+  let shouldAlertAppRecovered = false;
 
-  if (initialFailureAlert || transitionedToDown || transitionedToHealthy) {
-    const recovered = transitionedToHealthy;
-    const label = app.name || name;
-    await notifyAgentAlert(
-      {
-        type: recovered ? 'APPLICATION_RECOVERED' : 'APPLICATION_HEALTH_CHANGED',
-        severity: recovered ? 'low' : getAppDownSeverity(app.healthStatus),
-        title: recovered ? `Application Recovered: ${label}` : `Application ${app.healthStatus}: ${label}`,
-        description: recovered
-          ? `${label} on device "${name}" (${nodeId}) recovered and is reporting ${app.healthStatus}.`
-          : `${label} on device "${name}" (${nodeId}) reported ${app.healthStatus}.${app.lastError ? ` Details: ${app.lastError}` : ''}`,
-        sourceIp: clientIp || 'Remote Agent',
-        metadata: { nodeId, appName: app.name, healthStatus: app.healthStatus, lastError: app.lastError },
-        status: recovered ? 'resolved' : 'active',
-        timestamp: now,
-      },
-      [
-        { name: 'Application', value: app.name, inline: true },
-        { name: 'Status', value: app.healthStatus, inline: true },
-        { name: 'Error', value: app.lastError || '-', inline: false },
-      ],
-      io,
-      name
-    );
-  }
-
-  // 1. Recovery alert if node was previously offline
-  if (previous && (previous.status === 'offline' || previous.offlineNotified)) {
+  if (wasNodeOffline) {
+    const downtimeSec = previous?.lastSeen
+      ? Math.max(0, Math.round((now.getTime() - new Date(previous.lastSeen).getTime()) / 1000))
+      : null;
+    const metricsSummary = formatAppMetricsSummary(app.metrics);
     await notifyAgentAlert(
       {
         type: 'NODE_ONLINE',
         severity: 'low',
         title: `Device Back Online: ${name}`,
-        description: `Remote node "${name}" (${nodeId}) reconnected and resumed sending heartbeats.`,
+        description: `Remote node "${name}" (${nodeId}) reconnected and resumed sending heartbeats.${app.name ? ` Application "${formatAppLabel(app)}" status: ${app.healthStatus}.` : ''}`,
         sourceIp: clientIp || 'Remote Agent',
-        metadata: { nodeId, printers, peripherals },
+        metadata: { nodeId, appName: app.name, healthStatus: app.healthStatus, printers, peripherals },
         status: 'resolved',
         timestamp: now,
       },
       [
         { name: 'Node ID', value: nodeId, inline: true },
+        { name: 'Application', value: formatAppLabel(app), inline: true },
+        { name: 'App Status', value: app.healthStatus, inline: true },
+        ...(downtimeSec !== null ? [{ name: 'Downtime', value: `${downtimeSec}s`, inline: true }] : []),
+        ...(metricsSummary ? [{ name: 'Metrics', value: metricsSummary, inline: false }] : []),
         ...(allPeripherals.length
           ? [
               {
@@ -411,6 +412,98 @@ export async function processAgentHeartbeat(payload, clientIp, io) {
               },
             ]
           : []),
+      ],
+      io,
+      name
+    );
+
+    if (isAppHealthy) {
+      nextAppDownNotified = false;
+      nextAppAlertStatus = '';
+    } else if (app.healthStatus === 'stopped' || isTransitional) {
+      // Node just rebooted in stopped/starting state; wait for settled status before firing app alerts.
+      nextAppDownNotified = true;
+      nextAppAlertStatus = prevAppAlertStatus;
+    } else if (isAppDown) {
+      shouldAlertAppDown = true;
+      nextAppDownNotified = true;
+      nextAppAlertStatus = app.healthStatus;
+    }
+  } else if (isAppDown) {
+    nextAppDownNotified = true;
+    const initialCritical =
+      !previous && ['error', 'failed', 'crashed', 'expired', 'logged_out'].includes(app.healthStatus);
+    const transitionedToDown = Boolean(previous && !prevAppDownNotified);
+    const escalatedToAuthFailure = Boolean(
+      previous && CRITICAL_AUTH_STATES.has(app.healthStatus) && prevAppAlertStatus !== app.healthStatus
+    );
+    const bootStoppedToFailure = Boolean(
+      previous &&
+        previousAppStatus === 'stopped' &&
+        !prevAppAlertStatus &&
+        ['error', 'failed', 'crashed', 'disconnected', 'expired', 'logged_out'].includes(app.healthStatus)
+    );
+
+    if (initialCritical || transitionedToDown || escalatedToAuthFailure || bootStoppedToFailure) {
+      shouldAlertAppDown = true;
+      nextAppAlertStatus = app.healthStatus;
+    }
+  } else if (isAppHealthy) {
+    if (previous && prevAppDownNotified) {
+      shouldAlertAppRecovered = true;
+    }
+    nextAppDownNotified = false;
+    nextAppAlertStatus = '';
+  } else if (isTransitional) {
+    // Preserve active down/recovery tracking across intermediate states (starting, initializing, paused).
+    nextAppDownNotified = prevAppDownNotified;
+    nextAppAlertStatus = prevAppAlertStatus;
+  }
+
+  if (shouldAlertAppDown || shouldAlertAppRecovered) {
+    const recovered = shouldAlertAppRecovered;
+    const label = app.name || name;
+    const isAuthExpired = !recovered && CRITICAL_AUTH_STATES.has(app.healthStatus);
+    const errText = app.lastError || app.lastPrintError || '';
+    const metricsSummary = formatAppMetricsSummary(app.metrics);
+    const alertTitle = recovered
+      ? `Application Recovered: ${label}`
+      : isAuthExpired
+        ? `Authentication Expired (${app.healthStatus}): ${label}`
+        : `Application ${app.healthStatus}: ${label}`;
+    const alertDescription = recovered
+      ? `${label} on device "${name}" (${nodeId}) recovered and is reporting ${app.healthStatus}.`
+      : isAuthExpired
+        ? `${label} on device "${name}" (${nodeId}) reported ${app.healthStatus} (re-authentication required).${errText ? ` Details: ${errText}` : ''}`
+        : `${label} on device "${name}" (${nodeId}) reported ${app.healthStatus}.${errText ? ` Details: ${errText}` : ''}`;
+
+    await notifyAgentAlert(
+      {
+        type: recovered ? 'APPLICATION_RECOVERED' : 'APPLICATION_HEALTH_CHANGED',
+        severity: recovered ? 'low' : getAppDownSeverity(app.healthStatus),
+        title: alertTitle,
+        description: alertDescription,
+        sourceIp: clientIp || 'Remote Agent',
+        metadata: {
+          nodeId,
+          appName: app.name,
+          healthStatus: app.healthStatus,
+          previousHealthStatus: previousAppStatus,
+          lastError: errText,
+          metrics: app.metrics,
+        },
+        status: recovered ? 'resolved' : 'active',
+        timestamp: now,
+      },
+      [
+        { name: 'Node ID', value: nodeId, inline: true },
+        { name: 'Application', value: formatAppLabel(app), inline: true },
+        { name: 'Status', value: app.healthStatus, inline: true },
+        ...(previousAppStatus && previousAppStatus !== 'unknown'
+          ? [{ name: 'Previous Status', value: previousAppStatus, inline: true }]
+          : []),
+        { name: 'Error', value: errText || '-', inline: false },
+        ...(metricsSummary ? [{ name: 'Metrics', value: metricsSummary, inline: false }] : []),
       ],
       io,
       name
@@ -468,6 +561,8 @@ export async function processAgentHeartbeat(payload, clientIp, io) {
     status: nextStatus,
     lastSeen: now,
     offlineNotified: false,
+    appDownNotified: nextAppDownNotified,
+    lastAppAlertStatus: nextAppAlertStatus,
     lastHeartbeatIp: clientIp || '',
     system,
     app,
@@ -548,6 +643,7 @@ export async function processAgentEvent(payload, clientIp, io) {
     details.key ||
     'default';
   const cooldownKey = `EVENT:${nodeId}:${eventType}:${String(targetKey).slice(0, 64)}`;
+  const status = payload?.status === 'resolved' || severity === 'low' ? 'resolved' : 'active';
   if (!isCooldownActive(cooldownKey, PRINT_EVENT_COOLDOWN_MS)) {
     await notifyAgentAlert(
       {
@@ -557,7 +653,7 @@ export async function processAgentEvent(payload, clientIp, io) {
         description,
         sourceIp: clientIp || 'Remote Agent',
         metadata: { nodeId, ...details },
-        status: 'active',
+        status,
         timestamp: now,
       },
       buildEventDiscordFields(details),
@@ -599,25 +695,38 @@ export async function checkOfflineAgents(io) {
       if (io) io.emit('agent:update', updated);
 
       const secondsSilent = Math.round((now - lastSeenMs) / 1000);
+      const lastAppErr = node.app?.lastError || node.app?.lastPrintError || '';
+      const lastAppStatus = node.app?.healthStatus || 'unknown';
+      const lastMetricsSummary = formatAppMetricsSummary(node.app?.metrics);
+
       await notifyAgentAlert(
         {
           type: 'NODE_OFFLINE',
           severity: 'critical',
           title: `Device Offline: ${node.name}`,
-          description: `No heartbeat received from "${node.name}" (${nodeId}) for ${secondsSilent}s. The device may be powered off, frozen, or disconnected from the network.`,
+          description: `No heartbeat received from "${node.name}" (${nodeId}) for ${secondsSilent}s. Application "${formatAppLabel(node.app)}" (last status: ${lastAppStatus}) may be stopped, crashed, or unreachable.${lastAppErr ? ` Last error: ${lastAppErr}` : ''}`,
           sourceIp: node.lastHeartbeatIp || 'Remote Agent',
-          metadata: { nodeId, lastSeen: node.lastSeen, lastSystem: node.system },
+          metadata: {
+            nodeId,
+            lastSeen: node.lastSeen,
+            lastSystem: node.system,
+            lastApp: node.app,
+          },
           status: 'active',
           timestamp: new Date(now),
         },
         [
           { name: 'Node ID', value: nodeId, inline: true },
+          { name: 'Application', value: formatAppLabel(node.app), inline: true },
+          { name: 'Last App Status', value: lastAppStatus, inline: true },
           { name: 'Last Seen', value: formatAlertTimestamp(lastSeenMs), inline: true },
           {
-            name: 'Last Temp / CPU',
-            value: `${node.system?.cpuTempC ?? '-'}°C / ${node.system?.cpuLoad ?? 0}%`,
+            name: 'Last Temp / CPU / RAM',
+            value: `${node.system?.cpuTempC ?? '-'}°C / ${node.system?.cpuLoad ?? 0}% / ${node.system?.memoryPercentage ?? 0}%`,
             inline: true,
           },
+          { name: 'Last Error', value: lastAppErr || '-', inline: false },
+          ...(lastMetricsSummary ? [{ name: 'Last Metrics', value: lastMetricsSummary, inline: false }] : []),
         ],
         io,
         node.name

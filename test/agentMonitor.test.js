@@ -154,6 +154,59 @@ test('whatsapp_gpib_imm: lifecycle transitions including paused -> error', async
     );
     assert.equal(errored.status, 'degraded');
     assert.ok(io.emitted.some((e) => e.event === 'agent:alert' && e.payload.type === 'APPLICATION_HEALTH_CHANGED'));
+
+    // Transitional starting state MUST NOT swallow recovery when returning to connected
+    io.emitted.length = 0;
+    await processAgentHeartbeat(
+      {
+        nodeId,
+        name: 'WhatsApp GPIB IMM',
+        app: { name: 'whatsapp-gpib-imm', healthStatus: 'starting', lastError: '' },
+      },
+      '127.0.0.1',
+      io
+    );
+    assert.equal(io.emitted.filter((e) => e.event === 'agent:alert').length, 0);
+
+    io.emitted.length = 0;
+    const recovered = await processAgentHeartbeat(
+      {
+        nodeId,
+        name: 'WhatsApp GPIB IMM',
+        app: { name: 'whatsapp-gpib-imm', healthStatus: 'connected', lastError: '' },
+      },
+      '127.0.0.1',
+      io
+    );
+    assert.equal(recovered.status, 'online');
+    assert.ok(io.emitted.some((e) => e.event === 'agent:alert' && e.payload.type === 'APPLICATION_RECOVERED'));
+
+    // Escalation from disconnected -> expired MUST still alert for auth expiration
+    io.emitted.length = 0;
+    await processAgentHeartbeat(
+      {
+        nodeId,
+        name: 'WhatsApp GPIB IMM',
+        app: { name: 'whatsapp-gpib-imm', healthStatus: 'disconnected', lastError: 'Socket closed' },
+      },
+      '127.0.0.1',
+      io
+    );
+    assert.ok(io.emitted.some((e) => e.event === 'agent:alert' && e.payload.type === 'APPLICATION_HEALTH_CHANGED'));
+
+    io.emitted.length = 0;
+    await processAgentHeartbeat(
+      {
+        nodeId,
+        name: 'WhatsApp GPIB IMM',
+        app: { name: 'whatsapp-gpib-imm', healthStatus: 'expired', lastError: 'Logged out from WhatsApp device' },
+      },
+      '127.0.0.1',
+      io
+    );
+    const expiredAlert = io.emitted.find((e) => e.event === 'agent:alert' && e.payload.type === 'APPLICATION_HEALTH_CHANGED');
+    assert.ok(expiredAlert);
+    assert.match(expiredAlert.payload.title, /Authentication Expired/i);
   } finally {
     await removeAgentNode(nodeId);
   }
