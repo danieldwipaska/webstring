@@ -40,6 +40,14 @@ const agentNodeSchema = new mongoose.Schema(
       type: Boolean,
       default: false,
     },
+    appDownNotified: {
+      type: Boolean,
+      default: false,
+    },
+    lastAppAlertStatus: {
+      type: String,
+      default: '',
+    },
     lastHeartbeatIp: {
       type: String,
       default: '',

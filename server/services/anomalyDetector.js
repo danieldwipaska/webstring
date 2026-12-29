@@ -14,7 +14,7 @@ setInterval(() => {
       alertCooldowns.delete(key);
     }
   }
-}, COOLDOWN_MS);
+}, COOLDOWN_MS).unref();
 
 // High CPU sustained counter
 let highCpuCount = 0;

@@ -21,7 +21,7 @@ let configuredTargetsCache = [];
 
 setInterval(() => {
   ipRequestCounts.clear();
-}, 10000);
+}, 10000).unref();
 
 // Bulk insert pending request logs to MongoDB Atlas every 15 seconds
 setInterval(async () => {
@@ -33,7 +33,7 @@ setInterval(async () => {
       // Ignore non-fatal bulk insert warnings
     }
   }
-}, 15000);
+}, 15000).unref();
 
 export function pushInternalLog(logEntry, io) {
   const isHttp = logEntry.isHttp !== false;
